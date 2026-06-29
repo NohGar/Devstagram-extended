@@ -1,6 +1,7 @@
 package com.devstagram.domain.post.service;
 
 import co.elastic.clients.elasticsearch._types.query_dsl.Query;
+import com.devstagram.domain.post.entity.Post;
 import com.devstagram.domain.post.entity.PostDocument;
 import com.devstagram.domain.post.repository.PostSearchRepository;
 import lombok.RequiredArgsConstructor;
@@ -18,9 +19,9 @@ public class PostSearchService {
     private final PostSearchRepository postSearchRepository;
     private final ElasticsearchOperations elasticsearchOperations;
 
-    // ES에 게시글 색인
-    public void index(PostDocument postDocument) {
-        postSearchRepository.save(postDocument);
+    // Post 엔티티 → ES 색인
+    public void indexPost(Post post) {
+        postSearchRepository.save(toDocument(post));
     }
 
     // ES에서 게시글 삭제
@@ -41,6 +42,10 @@ public class PostSearchService {
         return postSearchRepository.findByTagsIn(tagNames);
     }
 
+    public boolean isEsIndexEmpty() {
+        return postSearchRepository.count() == 0;
+    }
+
     // AND: 선택한 태그를 모두 포함한 게시글
     private List<PostDocument> searchByTagsAnd(List<String> tagNames) {
         List<Query> mustClauses = tagNames.stream()
@@ -54,5 +59,19 @@ public class PostSearchService {
         return hits.stream()
                 .map(hit -> hit.getContent())
                 .toList();
+    }
+
+    private PostDocument toDocument(Post post) {
+        List<String> tags = post.getTechTags().stream()
+                .map(pt -> pt.getTechnology().getName())
+                .toList();
+        return new PostDocument(
+                post.getId(),
+                post.getTitle(),
+                post.getContent(),
+                tags,
+                post.getCreatedAt().toLocalDate(),
+                post.getLikeCount().intValue()
+        );
     }
 }

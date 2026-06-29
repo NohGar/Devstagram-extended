@@ -218,7 +218,7 @@ public class PostService {
                 .toList();
         feedService.deliverPostToFeeds(post, techIds);
 
-        postSearchService.index(toDocument(post));
+        postSearchService.indexPost(post);
 
         return post.getId();
     }
@@ -303,7 +303,7 @@ public class PostService {
             oldFileNames.forEach(storageService::delete);
         }
 
-        postSearchService.index(toDocument(post));
+        postSearchService.indexPost(post);
     }
 
     @Transactional
@@ -449,18 +449,4 @@ public class PostService {
                 post, likedPostIds.contains(post.getId()), scrappedPostIds.contains(post.getId()), userId, 0.0));
     }
 
-    private PostDocument toDocument(Post post) {
-        List<String> tags = post.getTechTags().stream()
-                .map(pt -> pt.getTechnology().getName())
-                .toList();
-
-        return new PostDocument(
-                post.getId(),
-                post.getTitle(),
-                post.getContent(),
-                tags,
-                post.getCreatedAt().toLocalDate(),
-                post.getLikeCount().intValue()
-        );
-    }
 }

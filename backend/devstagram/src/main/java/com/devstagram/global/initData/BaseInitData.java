@@ -27,6 +27,7 @@ import com.devstagram.domain.post.entity.Post;
 import com.devstagram.domain.post.entity.PostMedia;
 import com.devstagram.domain.post.repository.PostMediaRepository;
 import com.devstagram.domain.post.repository.PostRepository;
+import com.devstagram.domain.post.service.PostSearchService;
 import com.devstagram.domain.post.service.PostService;
 import com.devstagram.domain.story.entity.Story;
 import com.devstagram.domain.story.entity.StoryMedia;
@@ -217,6 +218,7 @@ public class BaseInitData implements ApplicationRunner {
     private final UserTechScoreRepository userTechScoreRepository;
     private final FeedService feedService;
     private final StoryService storyService;
+    private final PostSearchService postSearchService;
 
     private record DemoAccountRow(String nickname, String email, Resume resume) {}
 
@@ -233,17 +235,29 @@ public class BaseInitData implements ApplicationRunner {
     }
 
     private void rehydrateFeedIfEmpty() {
-        if (!feedService.isGlobalFeedEmpty()) return;
-        log.info("BaseInitData: Redis 글로벌 피드가 비어있어 DB 게시글로 재수화합니다.");
-        List<Post> posts = postRepository.findAllActiveWithTechTags();
-        for (Post post : posts) {
-            feedService.registerPostToGlobalFeed(post);
-            List<Long> techIds = post.getTechTags().stream()
-                    .map(pt -> pt.getTechnology().getId())
-                    .toList();
-            feedService.deliverPostToFeeds(post, techIds);
+        List<Post> posts = null;
+
+        if (feedService.isGlobalFeedEmpty()) {
+            log.info("BaseInitData: Redis 글로벌 피드가 비어있어 DB 게시글로 재수화합니다.");
+            posts = postRepository.findAllActiveWithTechTags();
+            for (Post post : posts) {
+                feedService.registerPostToGlobalFeed(post);
+                List<Long> techIds = post.getTechTags().stream()
+                        .map(pt -> pt.getTechnology().getId())
+                        .toList();
+                feedService.deliverPostToFeeds(post, techIds);
+            }
+            log.info("BaseInitData: {}개 게시글 Redis 재수화 완료.", posts.size());
         }
-        log.info("BaseInitData: {}개 게시글 재수화 완료.", posts.size());
+
+        if (postSearchService.isEsIndexEmpty()) {
+            log.info("BaseInitData: ES 인덱스가 비어있어 DB 게시글로 재수화합니다.");
+            if (posts == null) {
+                posts = postRepository.findAllActiveWithTechTags();
+            }
+            posts.forEach(postSearchService::indexPost);
+            log.info("BaseInitData: {}개 게시글 ES 재수화 완료.", posts.size());
+        }
     }
 
     private boolean shouldSkip() {
@@ -386,6 +400,7 @@ public class BaseInitData implements ApplicationRunner {
                         .build());
             }
 
+            postSearchService.indexPost(post);
             feedService.registerPostToGlobalFeed(post);
             List<Long> techIds = post.getTechTags().stream()
                     .map(pt -> pt.getTechnology().getId())
@@ -403,6 +418,7 @@ public class BaseInitData implements ApplicationRunner {
         adminTextOnly.addTechTag(requireSeededTechnology("Spring Boot"));
         postRepository.save(adminTextOnly);
         saved.add(adminTextOnly);
+        postSearchService.indexPost(adminTextOnly);
         feedService.registerPostToGlobalFeed(adminTextOnly);
         List<Long> adminTechIds = adminTextOnly.getTechTags().stream()
                 .map(pt -> pt.getTechnology().getId())
