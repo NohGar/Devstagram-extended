@@ -5,6 +5,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import com.devstagram.domain.user.entity.UserDocument;
@@ -149,14 +150,13 @@ public class UserService {
 
         List<UserDocument> userDocs = userSearchService.search(keyword);
 
+        List<Long> docIds = userDocs.stream().map(UserDocument::getId).toList();
+        Set<Long> followingIds = (currentUserId != null && !docIds.isEmpty())
+                ? followService.getFollowingIdsAmong(currentUserId, docIds)
+                : Set.of();
+
         List<UserSearchResponse> result = userDocs.stream()
-                .map(doc -> {
-                    boolean isFollowing = false;
-                    if (currentUserId != null) {
-                        isFollowing = followService.isFollowing(currentUserId, doc.getId());
-                    }
-                    return UserSearchResponse.of(doc, isFollowing);
-                })
+                .map(doc -> UserSearchResponse.of(doc, followingIds.contains(doc.getId())))
                 .toList();
 
         return new SliceImpl<>(result, pageable, false);

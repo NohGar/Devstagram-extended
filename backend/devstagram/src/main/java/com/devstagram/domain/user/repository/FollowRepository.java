@@ -2,6 +2,7 @@ package com.devstagram.domain.user.repository;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -45,4 +46,9 @@ public interface FollowRepository extends JpaRepository<Follow, Long> {
     @Query(
             "select case when count(f) > 0 then true else false end from Follow f where f.fromUser.id = :fromUserId and f.toUser.id = :toUserId")
     boolean existsByFromUserIdAndToUserId(@Param("fromUserId") Long fromUserId, @Param("toUserId") Long toUserId);
+
+    // 배치 팔로우 여부 확인용 (N+1 방지)
+    @Query("select f.toUser.id from Follow f where f.fromUser.id = :fromUserId and f.toUser.id in :toUserIds")
+    Set<Long> findFollowingIdsByFromUserIdAndToUserIdIn(
+            @Param("fromUserId") Long fromUserId, @Param("toUserIds") List<Long> toUserIds);
 }

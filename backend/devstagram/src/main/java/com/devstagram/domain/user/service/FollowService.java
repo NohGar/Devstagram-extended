@@ -1,6 +1,7 @@
 package com.devstagram.domain.user.service;
 
 import java.util.List;
+import java.util.Set;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -136,6 +137,11 @@ public class FollowService {
 
     public boolean isFollowing(Long fromUserId, Long toUserId) {
         return followRepository.existsByFromUserIdAndToUserId(fromUserId, toUserId);
+    }
+
+    public Set<Long> getFollowingIdsAmong(Long fromUserId, List<Long> toUserIds) {
+        if (toUserIds.isEmpty()) return Set.of();
+        return followRepository.findFollowingIdsByFromUserIdAndToUserIdIn(fromUserId, toUserIds);
     }
 
     // UI 갱신을 위한 최신 카운트 정보 조회 및 DTO 생성
