@@ -185,6 +185,7 @@ public class PostService {
                 post.addTechTag(tech);
                 techScoreService.increaseScore(user, tech, "POST");
             }
+            post.initTechVector(req.techIds());
         }
 
         // 미디어 처리
@@ -270,6 +271,7 @@ public class PostService {
 
             // 엔티티 리스트 최종 교체
             post.updateTechTags(newTechs);
+            post.initTechVector(req.techIds());
         }
 
         if (files != null && !files.isEmpty()) {

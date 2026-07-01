@@ -10,6 +10,9 @@ import com.devstagram.domain.technology.entity.Technology;
 import com.devstagram.domain.user.entity.User;
 import com.devstagram.global.entity.BaseEntity;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -48,12 +51,28 @@ public class Post extends BaseEntity {
     @OneToMany(mappedBy = "post", cascade = CascadeType.ALL, orphanRemoval = true)
     private Set<PostTechnology> techTags = new LinkedHashSet<>();
 
+    @JdbcTypeCode(SqlTypes.VECTOR)
+    @Column(name = "tech_vector", length = 568)
+    @Builder.Default
+    private float[] techVector = new float[142];
+
     @Builder.Default
     @OneToMany(mappedBy = "post", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("sequence ASC")
     private List<PostMedia> mediaList = new ArrayList<>();
 
     // 현재 Post에 대한 PostTechnology 생성.
+    public void initTechVector(List<Long> techIds) {
+        float[] vector = new float[142];
+        for (long id : techIds) {
+            int index = (int) id - 1;
+            if (index >= 0 && index < vector.length) {
+                vector[index] = 1.0f;
+            }
+        }
+        this.techVector = vector;
+    }
+
     public void addTechTag(Technology technology) {
         PostTechnology postTech = PostTechnology.builder()
                 .post(this)

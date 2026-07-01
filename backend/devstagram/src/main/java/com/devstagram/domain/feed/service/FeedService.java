@@ -18,6 +18,7 @@ import com.devstagram.domain.technology.service.TechScoreService;
 import com.devstagram.domain.user.entity.Follow;
 import com.devstagram.domain.user.entity.User;
 import com.devstagram.domain.user.repository.FollowRepository;
+import com.devstagram.domain.user.repository.UserRepository;
 
 import lombok.RequiredArgsConstructor;
 
@@ -29,6 +30,7 @@ public class FeedService {
     private final FeedScoringStrategy scoringStrategy;
     private final FollowRepository followRepository;
     private final TechScoreService techScoreService;
+    private final UserRepository userRepository;
 
     private static final String USER_FEED_PREFIX = "feed:user:";
     private static final String GLOBAL_FEED_KEY = "posts:global:scores";
@@ -54,13 +56,15 @@ public class FeedService {
         targetIds.addAll(userTechMap.keySet());
         targetIds.remove(post.getUser().getId());
 
+        Map<Long, float[]> userVectorMap = userRepository.findAllById(targetIds).stream()
+                .collect(Collectors.toMap(User::getId, User::getTechVector));
+
         String postId = String.valueOf(post.getId());
 
         for (Long userId : targetIds) {
             boolean isFollower = followerIds.contains(userId);
-            int matchCount = userTechMap.getOrDefault(userId, Set.of()).size();
-            boolean isTechMatched = matchCount > 0;
-            double score = scoringStrategy.calculatePersonalScore(post, isFollower, isTechMatched, matchCount);
+            float[] userVector = userVectorMap.getOrDefault(userId, new float[142]);
+            double score = scoringStrategy.calculatePersonalScore(post, isFollower, userVector);
             pushToUserFeed(userId, postId, score);
         }
     }
