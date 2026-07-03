@@ -1,0 +1,6 @@
+report-*/
+repro-results/
+repro-results-lock/
+repro-results-redis/
+*.jtl
+jmeter.log

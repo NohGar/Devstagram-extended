@@ -1,18 +1,13 @@
 package com.devstagram.domain.comment.repository;
 
-import java.util.Optional;
-
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import com.devstagram.domain.comment.entity.Comment;
-
-import jakarta.persistence.LockModeType;
 
 public interface CommentRepository extends JpaRepository<Comment, Long> {
 
@@ -36,7 +31,14 @@ public interface CommentRepository extends JpaRepository<Comment, Long> {
 
     boolean existsByParent(Comment parent);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT c FROM Comment c WHERE c.id = :id")
-    Optional<Comment> findByIdWithLock(@Param("id") Long id);
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("UPDATE Comment c SET c.likeCount = c.likeCount + 1 WHERE c.id = :commentId")
+    void incrementLikeCount(@Param("commentId") Long commentId);
+
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("UPDATE Comment c SET c.likeCount = c.likeCount - 1 WHERE c.id = :commentId")
+    void decrementLikeCount(@Param("commentId") Long commentId);
+
+    @Query("SELECT c.likeCount FROM Comment c WHERE c.id = :commentId")
+    long findLikeCountById(@Param("commentId") Long commentId);
 }

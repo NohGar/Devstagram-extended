@@ -2,13 +2,13 @@ package com.devstagram.domain.comment.service;
 
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,6 +37,7 @@ public class CommentService {
     private final PostRepository postRepository;
     private final UserRepository userRepository;
     private final CommentLikeRepository commentLikeRepository;
+    private final StringRedisTemplate redisTemplate;
 
     @Transactional
     public Long createComment(Long postId, Long memberId, CommentCreateReq req) {
@@ -166,24 +167,28 @@ public class CommentService {
         User user = userRepository.getReferenceById(userId);
 
         Comment comment = commentRepository
-                .findByIdWithLock(commentId)
+                .findById(commentId)
                 .orElseThrow(() -> new ServiceException("404-C-1", "존재하지 않는 댓글입니다."));
 
-        Optional<CommentLike> existingLike = commentLikeRepository.findByCommentIdAndUserId(commentId, userId);
+        String likeSetKey = "comment:like:" + commentId;
+        String userIdValue = userId.toString();
+
+        Long added = redisTemplate.opsForSet().add(likeSetKey, userIdValue);
 
         boolean isLiked;
-        if (existingLike.isPresent()) {
-            commentLikeRepository.delete(existingLike.get());
-            comment.removeLike();
-            isLiked = false;
-        } else {
+        if (added != null && added > 0) {
             CommentLike newLike =
                     CommentLike.builder().user(user).comment(comment).build();
             commentLikeRepository.save(newLike);
-            comment.addLike();
+            commentRepository.incrementLikeCount(commentId);
             isLiked = true;
+        } else {
+            redisTemplate.opsForSet().remove(likeSetKey, userIdValue);
+            commentLikeRepository.findByCommentIdAndUserId(commentId, userId).ifPresent(commentLikeRepository::delete);
+            commentRepository.decrementLikeCount(commentId);
+            isLiked = false;
         }
 
-        return new CommentLikeRes(isLiked, comment.getLikeCount());
+        return new CommentLikeRes(isLiked, commentRepository.findLikeCountById(commentId));
     }
 }
