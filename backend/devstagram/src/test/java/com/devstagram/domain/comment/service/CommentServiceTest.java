@@ -412,4 +412,37 @@ class CommentServiceTest {
         verify(commentLikeRepository, times(1)).save(any(CommentLike.class));
         verify(commentRepository, times(1)).incrementLikeCount(commentId);
     }
+
+    @Test
+    @DisplayName("[댓글 좋아요 취소 성공 - 레디스 장애 시 비관적 락 폴백]")
+    void toggleCommentLike_FallbackToPessimisticLock_CancelLike_WhenRedisDown() {
+        // [given]
+        Long commentId = 1L;
+        Long memberId = 1L;
+        User user = createMember(memberId, "테스트유저");
+        Comment comment = createComment(commentId, "댓글 내용", null, user, null);
+
+        CommentLike existingLike =
+                CommentLike.builder().user(user).comment(comment).build();
+
+        given(userRepository.getReferenceById(memberId)).willReturn(user);
+        given(commentRepository.findById(commentId)).willReturn(Optional.of(comment));
+        given(redisTemplate.opsForSet()).willReturn(setOperations);
+        given(setOperations.add("comment:like:" + commentId, memberId.toString()))
+                .willThrow(new RedisConnectionFailureException("Redis 연결 실패"));
+        given(commentRepository.findByIdWithLock(commentId)).willReturn(Optional.of(comment));
+        given(commentLikeRepository.findByCommentIdAndUserId(commentId, memberId))
+                .willReturn(Optional.of(existingLike));
+        given(commentRepository.findLikeCountById(commentId)).willReturn(0L);
+
+        // [when]
+        CommentLikeRes result = commentService.toggleCommentLike(commentId, memberId);
+
+        // [then] 폴백 경로에서 기존 좋아요가 있으면 삭제(취소) 분기를 타야 함
+        assertThat(result.isLiked()).isFalse();
+        verify(commentRepository, times(1)).findByIdWithLock(commentId);
+        verify(commentLikeRepository, times(1)).delete(existingLike);
+        verify(commentRepository, times(1)).decrementLikeCount(commentId);
+        verify(commentLikeRepository, never()).save(any());
+    }
 }
