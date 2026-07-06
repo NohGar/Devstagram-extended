@@ -1,13 +1,18 @@
 package com.devstagram.domain.comment.repository;
 
+import java.util.Optional;
+
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import com.devstagram.domain.comment.entity.Comment;
+
+import jakarta.persistence.LockModeType;
 
 public interface CommentRepository extends JpaRepository<Comment, Long> {
 
@@ -41,4 +46,9 @@ public interface CommentRepository extends JpaRepository<Comment, Long> {
 
     @Query("SELECT c.likeCount FROM Comment c WHERE c.id = :commentId")
     long findLikeCountById(@Param("commentId") Long commentId);
+
+    // 레디스 장애 시 폴백 경로 전용: 정상 경로는 SADD/SREM으로 락 없이 처리함
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT c FROM Comment c WHERE c.id = :id")
+    Optional<Comment> findByIdWithLock(@Param("id") Long id);
 }
