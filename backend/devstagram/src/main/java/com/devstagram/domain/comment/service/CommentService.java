@@ -2,12 +2,14 @@ package com.devstagram.domain.comment.service;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.domain.Sort;
+import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,7 +30,9 @@ import com.devstagram.domain.user.repository.UserRepository;
 import com.devstagram.global.exception.ServiceException;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class CommentService {
@@ -170,25 +174,76 @@ public class CommentService {
                 .findById(commentId)
                 .orElseThrow(() -> new ServiceException("404-C-1", "존재하지 않는 댓글입니다."));
 
+        boolean isLiked;
+        try {
+            isLiked = toggleCommentLikeViaRedis(comment, user, commentId, userId);
+        } catch (DataAccessException e) {
+            log.warn("Redis 장애로 댓글 좋아요를 비관적 락 경로로 폴백함: commentId={}, userId={}", commentId, userId, e);
+            isLiked = toggleCommentLikeWithPessimisticLock(commentId, userId, user);
+        }
+
+        return new CommentLikeRes(isLiked, commentRepository.findLikeCountById(commentId));
+    }
+
+    // 정상 경로: 레디스 SADD/SREM으로 좋아요 여부를 락 없이 원자적으로 판별
+    // 단, 장애 폴백 중 DB만 갱신되고 레디스는 갱신되지 못한 어긋남이 있을 수 있으므로
+    // 행동하기 직전 DB(source of truth)로 한 번 더 확인해 자가 교정(self-heal)한다
+    private boolean toggleCommentLikeViaRedis(Comment comment, User user, Long commentId, Long userId) {
         String likeSetKey = "comment:like:" + commentId;
         String userIdValue = userId.toString();
 
         Long added = redisTemplate.opsForSet().add(likeSetKey, userIdValue);
+        Optional<CommentLike> existingLike = commentLikeRepository.findByCommentIdAndUserId(commentId, userId);
 
-        boolean isLiked;
         if (added != null && added > 0) {
+            if (existingLike.isPresent()) {
+                // 레디스는 "신규"라 했지만 DB엔 이미 있음: 장애 중 폴백으로 좋아요가 기록된 뒤
+                // 레디스만 그 사실을 몰랐던 상황 -> 방금 잘못 추가된 멤버십을 되돌리고 취소로 처리
+                redisTemplate.opsForSet().remove(likeSetKey, userIdValue);
+                commentLikeRepository.delete(existingLike.get());
+                commentRepository.decrementLikeCount(commentId);
+                return false;
+            }
             CommentLike newLike =
                     CommentLike.builder().user(user).comment(comment).build();
             commentLikeRepository.save(newLike);
             commentRepository.incrementLikeCount(commentId);
-            isLiked = true;
+            return true;
         } else {
+            if (existingLike.isEmpty()) {
+                // 레디스는 "이미 있음"이라 했지만 DB엔 없음: 장애 중 폴백으로 좋아요가 취소된 뒤
+                // 레디스만 그 사실을 몰랐던 상황 -> 레디스는 이미 멤버 상태이므로 그대로 두고 좋아요로 처리
+                CommentLike newLike =
+                        CommentLike.builder().user(user).comment(comment).build();
+                commentLikeRepository.save(newLike);
+                commentRepository.incrementLikeCount(commentId);
+                return true;
+            }
             redisTemplate.opsForSet().remove(likeSetKey, userIdValue);
-            commentLikeRepository.findByCommentIdAndUserId(commentId, userId).ifPresent(commentLikeRepository::delete);
+            commentLikeRepository.delete(existingLike.get());
             commentRepository.decrementLikeCount(commentId);
-            isLiked = false;
+            return false;
         }
+    }
 
-        return new CommentLikeRes(isLiked, commentRepository.findLikeCountById(commentId));
+    // 폴백 경로: 레디스 장애 시 비관적 락으로 좋아요 여부를 판별 (레디스 도입 전 방식)
+    private boolean toggleCommentLikeWithPessimisticLock(Long commentId, Long userId, User user) {
+        Comment comment = commentRepository
+                .findByIdWithLock(commentId)
+                .orElseThrow(() -> new ServiceException("404-C-1", "존재하지 않는 댓글입니다."));
+
+        Optional<CommentLike> existingLike = commentLikeRepository.findByCommentIdAndUserId(commentId, userId);
+
+        if (existingLike.isPresent()) {
+            commentLikeRepository.delete(existingLike.get());
+            commentRepository.decrementLikeCount(commentId);
+            return false;
+        } else {
+            CommentLike newLike =
+                    CommentLike.builder().user(user).comment(comment).build();
+            commentLikeRepository.save(newLike);
+            commentRepository.incrementLikeCount(commentId);
+            return true;
+        }
     }
 }

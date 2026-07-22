@@ -21,6 +21,9 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
 import org.springframework.data.domain.SliceImpl;
+import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.core.SetOperations;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.devstagram.domain.comment.dto.CommentCreateReq;
@@ -54,6 +57,12 @@ class CommentServiceTest {
 
     @Mock
     private CommentLikeRepository commentLikeRepository;
+
+    @Mock
+    private StringRedisTemplate redisTemplate;
+
+    @Mock
+    private SetOperations<String, String> setOperations;
 
     private Post createPost(Long id, String title) {
         Post post = Post.builder().title(title).build();
@@ -300,7 +309,7 @@ class CommentServiceTest {
     }
 
     @Test
-    @DisplayName("[댓글 좋아요 성공]")
+    @DisplayName("[댓글 좋아요 성공 - 레디스 정상]")
     void toggleCommentLike_CreateSuccess() {
         // [given]
         Long commentId = 1L;
@@ -309,23 +318,25 @@ class CommentServiceTest {
         Comment comment = createComment(commentId, "댓글 내용", null, user, null);
 
         given(userRepository.getReferenceById(memberId)).willReturn(user);
-        given(commentRepository.findByIdWithLock(commentId)).willReturn(Optional.of(comment));
-        given(commentLikeRepository.findByCommentIdAndUserId(commentId, memberId))
-                .willReturn(Optional.empty());
+        given(commentRepository.findById(commentId)).willReturn(Optional.of(comment));
+        given(redisTemplate.opsForSet()).willReturn(setOperations);
+        given(setOperations.add("comment:like:" + commentId, memberId.toString())).willReturn(1L);
+        given(commentRepository.findLikeCountById(commentId)).willReturn(1L);
 
         // [when]
         CommentLikeRes result = commentService.toggleCommentLike(commentId, memberId);
 
         // [then]
         assertThat(result.isLiked()).isTrue();
-        assertThat(result.likeCount()).isEqualTo(1L); // 이 부분이 이제 성공합니다!
+        assertThat(result.likeCount()).isEqualTo(1L);
 
         verify(commentLikeRepository, times(1)).save(any(CommentLike.class));
-        verify(commentRepository, times(1)).findByIdWithLock(commentId);
+        verify(commentRepository, times(1)).incrementLikeCount(commentId);
+        verify(commentRepository, never()).findByIdWithLock(any());
     }
 
     @Test
-    @DisplayName("[댓글 좋아요 취소 성공]")
+    @DisplayName("[댓글 좋아요 취소 성공 - 레디스 정상]")
     void toggleCommentLike_DeleteSuccess() {
         // [given]
         Long commentId = 1L;
@@ -337,9 +348,12 @@ class CommentServiceTest {
                 CommentLike.builder().user(user).comment(comment).build();
 
         given(userRepository.getReferenceById(memberId)).willReturn(user);
-        given(commentRepository.findByIdWithLock(commentId)).willReturn(Optional.of(comment));
+        given(commentRepository.findById(commentId)).willReturn(Optional.of(comment));
+        given(redisTemplate.opsForSet()).willReturn(setOperations);
+        given(setOperations.add("comment:like:" + commentId, memberId.toString())).willReturn(0L);
         given(commentLikeRepository.findByCommentIdAndUserId(commentId, memberId))
                 .willReturn(Optional.of(existingLike));
+        given(commentRepository.findLikeCountById(commentId)).willReturn(0L);
 
         // [when]
         CommentLikeRes result = commentService.toggleCommentLike(commentId, memberId);
@@ -349,7 +363,8 @@ class CommentServiceTest {
         assertThat(result.likeCount()).isEqualTo(0L);
 
         verify(commentLikeRepository, times(1)).delete(existingLike);
-        verify(commentRepository, times(1)).findByIdWithLock(commentId);
+        verify(commentRepository, times(1)).decrementLikeCount(commentId);
+        verify(commentRepository, never()).findByIdWithLock(any());
     }
 
     @Test
@@ -359,12 +374,134 @@ class CommentServiceTest {
         Long invalidCommentId = 999L;
         Long memberId = 1L;
 
-        given(commentRepository.findByIdWithLock(invalidCommentId)).willReturn(Optional.empty());
+        given(commentRepository.findById(invalidCommentId)).willReturn(Optional.empty());
 
         // [when & then]
         assertThatThrownBy(() -> commentService.toggleCommentLike(invalidCommentId, memberId))
                 .isInstanceOf(ServiceException.class)
                 .hasMessageContaining("존재하지 않는 댓글입니다.");
         verify(commentLikeRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("[댓글 좋아요 성공 - 레디스 장애 시 비관적 락 폴백]")
+    void toggleCommentLike_FallbackToPessimisticLock_WhenRedisDown() {
+        // [given]
+        Long commentId = 1L;
+        Long memberId = 1L;
+        User user = createMember(memberId, "테스트유저");
+        Comment comment = createComment(commentId, "댓글 내용", null, user, null);
+
+        given(userRepository.getReferenceById(memberId)).willReturn(user);
+        given(commentRepository.findById(commentId)).willReturn(Optional.of(comment));
+        given(redisTemplate.opsForSet()).willReturn(setOperations);
+        given(setOperations.add("comment:like:" + commentId, memberId.toString()))
+                .willThrow(new RedisConnectionFailureException("Redis 연결 실패"));
+        given(commentRepository.findByIdWithLock(commentId)).willReturn(Optional.of(comment));
+        given(commentLikeRepository.findByCommentIdAndUserId(commentId, memberId))
+                .willReturn(Optional.empty());
+        given(commentRepository.findLikeCountById(commentId)).willReturn(1L);
+
+        // [when]
+        CommentLikeRes result = commentService.toggleCommentLike(commentId, memberId);
+
+        // [then] RedisConnectionFailureException은 RedisSystemException이 아니라
+        // DataAccessException 계열이므로, catch 대상이 DataAccessException으로 넓혀져 있어야 폴백이 동작함
+        assertThat(result.isLiked()).isTrue();
+        verify(commentRepository, times(1)).findByIdWithLock(commentId);
+        verify(commentLikeRepository, times(1)).save(any(CommentLike.class));
+        verify(commentRepository, times(1)).incrementLikeCount(commentId);
+    }
+
+    @Test
+    @DisplayName("[댓글 좋아요 취소 성공 - 레디스 장애 시 비관적 락 폴백]")
+    void toggleCommentLike_FallbackToPessimisticLock_CancelLike_WhenRedisDown() {
+        // [given]
+        Long commentId = 1L;
+        Long memberId = 1L;
+        User user = createMember(memberId, "테스트유저");
+        Comment comment = createComment(commentId, "댓글 내용", null, user, null);
+
+        CommentLike existingLike =
+                CommentLike.builder().user(user).comment(comment).build();
+
+        given(userRepository.getReferenceById(memberId)).willReturn(user);
+        given(commentRepository.findById(commentId)).willReturn(Optional.of(comment));
+        given(redisTemplate.opsForSet()).willReturn(setOperations);
+        given(setOperations.add("comment:like:" + commentId, memberId.toString()))
+                .willThrow(new RedisConnectionFailureException("Redis 연결 실패"));
+        given(commentRepository.findByIdWithLock(commentId)).willReturn(Optional.of(comment));
+        given(commentLikeRepository.findByCommentIdAndUserId(commentId, memberId))
+                .willReturn(Optional.of(existingLike));
+        given(commentRepository.findLikeCountById(commentId)).willReturn(0L);
+
+        // [when]
+        CommentLikeRes result = commentService.toggleCommentLike(commentId, memberId);
+
+        // [then] 폴백 경로에서 기존 좋아요가 있으면 삭제(취소) 분기를 타야 함
+        assertThat(result.isLiked()).isFalse();
+        verify(commentRepository, times(1)).findByIdWithLock(commentId);
+        verify(commentLikeRepository, times(1)).delete(existingLike);
+        verify(commentRepository, times(1)).decrementLikeCount(commentId);
+        verify(commentLikeRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("[댓글 좋아요 self-heal - 레디스는 신규라 하지만 DB엔 이미 있음 -> 취소로 교정]")
+    void toggleCommentLike_SelfHeal_RedisSaysNewButDbAlreadyHasLike() {
+        // [given] 장애 중 폴백으로 이미 DB엔 기록됐지만 레디스는 그 사실을 몰랐던 상황을 재현
+        Long commentId = 1L;
+        Long memberId = 1L;
+        User user = createMember(memberId, "테스트유저");
+        Comment comment = createComment(commentId, "댓글 내용", null, user, null);
+
+        CommentLike existingLike =
+                CommentLike.builder().user(user).comment(comment).build();
+
+        given(userRepository.getReferenceById(memberId)).willReturn(user);
+        given(commentRepository.findById(commentId)).willReturn(Optional.of(comment));
+        given(redisTemplate.opsForSet()).willReturn(setOperations);
+        given(setOperations.add("comment:like:" + commentId, memberId.toString())).willReturn(1L);
+        given(commentLikeRepository.findByCommentIdAndUserId(commentId, memberId))
+                .willReturn(Optional.of(existingLike));
+        given(commentRepository.findLikeCountById(commentId)).willReturn(0L);
+
+        // [when]
+        CommentLikeRes result = commentService.toggleCommentLike(commentId, memberId);
+
+        // [then] DB가 진실이므로, 레디스가 "신규"라고 해도 취소로 교정하고 잘못 추가된 멤버십을 되돌려야 함
+        assertThat(result.isLiked()).isFalse();
+        verify(setOperations, times(1)).remove("comment:like:" + commentId, memberId.toString());
+        verify(commentLikeRepository, times(1)).delete(existingLike);
+        verify(commentRepository, times(1)).decrementLikeCount(commentId);
+        verify(commentLikeRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("[댓글 좋아요 self-heal - 레디스는 이미 있다 하지만 DB엔 없음 -> 좋아요로 교정]")
+    void toggleCommentLike_SelfHeal_RedisSaysExistingButDbHasNoLike() {
+        // [given] 장애 중 폴백으로 이미 DB에선 취소됐지만 레디스는 그 사실을 몰랐던 상황을 재현
+        Long commentId = 1L;
+        Long memberId = 1L;
+        User user = createMember(memberId, "테스트유저");
+        Comment comment = createComment(commentId, "댓글 내용", null, user, null);
+
+        given(userRepository.getReferenceById(memberId)).willReturn(user);
+        given(commentRepository.findById(commentId)).willReturn(Optional.of(comment));
+        given(redisTemplate.opsForSet()).willReturn(setOperations);
+        given(setOperations.add("comment:like:" + commentId, memberId.toString())).willReturn(0L);
+        given(commentLikeRepository.findByCommentIdAndUserId(commentId, memberId))
+                .willReturn(Optional.empty());
+        given(commentRepository.findLikeCountById(commentId)).willReturn(1L);
+
+        // [when]
+        CommentLikeRes result = commentService.toggleCommentLike(commentId, memberId);
+
+        // [then] DB가 진실이므로, 레디스가 "이미 있다"고 해도 좋아요로 교정해야 함.
+        // 레디스는 이미 멤버 상태이므로 remove를 호출하면 안 됨
+        assertThat(result.isLiked()).isTrue();
+        verify(setOperations, never()).remove(any(), any());
+        verify(commentLikeRepository, times(1)).save(any(CommentLike.class));
+        verify(commentRepository, times(1)).incrementLikeCount(commentId);
     }
 }
